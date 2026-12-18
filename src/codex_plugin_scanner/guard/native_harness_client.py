@@ -112,13 +112,20 @@ def _description(harness: str, description: dict[str, Any] | None = None) -> dic
     raise ValueError(f"Unsupported harness: {harness}")
 
 
-def supports_claude_owned_refresh(resident_home: Path, *, deadline_monotonic: float) -> bool:
+def supports_claude_owned_refresh(resident_home: Path, *, deadline_monotonic: float, reentrant: bool = False) -> bool:
     """Negotiate with the same resident that would own the settings refresh."""
     description = _read_description(resident_home=resident_home, deadline_monotonic=deadline_monotonic)
-    supported = _description("claude-code", description).get("owned_refresh", False)
+    capability = "owned_refresh_reentrant" if reentrant else "owned_refresh"
+    supported = _description("claude-code", description).get(capability, False)
     if not isinstance(supported, bool):
         raise ValueError("Claude owned refresh capability is malformed")
     return supported
+
+
+def supports_cursor_reconciliation() -> bool:
+    """Read the capability from the ambient resident used by managed install."""
+    capability = _description("cursor", _read_description()).get("cursor_hooks_reconcile")
+    return capability is True
 
 
 def request_environment() -> dict[str, str]:
@@ -129,7 +136,7 @@ def request_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name in names or name.startswith(prefixes)}
 
 
-def wire_context(context: HarnessContext) -> dict[str, object]:
+def wire_context(context: HarnessContext, *, include_environment: bool = True) -> dict[str, object]:
     """The context a ``harness_adapter`` request carries."""
     try:
         cwd: str | None = os.getcwd()
@@ -145,7 +152,7 @@ def wire_context(context: HarnessContext) -> dict[str, object]:
         "home_override_explicit": bool(getattr(context, "home_override_explicit", False)),
         "cwd": cwd,
         "user_home": str(Path.home()),
-        "env": request_environment(),
+        "env": request_environment() if include_environment else {},
         "executable_overrides": dict(getattr(context, "executable_overrides", {}) or {}),
         "caller": caller_identity(),
         "probes": command_probes_enabled(),

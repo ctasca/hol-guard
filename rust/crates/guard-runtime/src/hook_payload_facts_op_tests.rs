@@ -13,6 +13,71 @@ fn event_aliases_are_normalized_by_the_resident() {
 }
 
 #[test]
+fn cli_availability_projects_worker_routes_only_for_the_matching_event_and_harness() {
+    for (payload, worker_event, route) in [
+        (
+            json!({"event": "copilotPermissionRequest", "worker_route_request": {"harness": "copilot"}}),
+            "copilotPermissionRequest",
+            "permission_passthrough",
+        ),
+        (
+            json!({"event": "copilotPermissionRequest", "worker_route_request": {"harness": "codex"}}),
+            "copilotPermissionRequest",
+            "hook_review",
+        ),
+        (
+            json!({
+                "event": "PreToolUse",
+                "worker_route_request": {
+                    "harness": "Claude_Code",
+                    "event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion"
+                }
+            }),
+            "PreToolUse",
+            "claude_question",
+        ),
+    ] {
+        let output = cli_availability(payload.to_string().as_bytes()).unwrap();
+        assert_eq!(output["worker_event_name"], worker_event);
+        assert_eq!(output["worker_route"], route);
+    }
+    let ordinary = cli_availability(br#"{"event":"PreToolUse"}"#).unwrap();
+    assert!(ordinary.get("worker_route").is_none());
+}
+
+#[test]
+fn cli_availability_projects_the_last_nonempty_runtime_harness_value() {
+    for (query, harness) in [
+        (
+            "%72untime-harness=Claude_Code&runtime-harness=",
+            json!("Claude_Code"),
+        ),
+        ("runtime-harness=codex&runtime-harness=+%09", Value::Null),
+        ("runtime-harness=%20claude-code%20", json!("claude-code")),
+        ("unrelated=codex", Value::Null),
+    ] {
+        let input = json!({"runtime_harness_query": query});
+        let output = cli_availability(input.to_string().as_bytes()).unwrap();
+        assert_eq!(output.get("runtime_harness"), Some(&harness));
+    }
+}
+
+#[test]
+fn cli_availability_projects_the_final_decoded_runtime_harness_value() {
+    for (values, harness) in [
+        (json!(["codex", "\u{001c}Cursor\t"]), json!("Cursor")),
+        (json!(["codex", ""]), Value::Null),
+        (json!(["codex", false]), Value::Null),
+        (json!([]), Value::Null),
+    ] {
+        let input = json!({"runtime_harness_values": values});
+        let output = cli_availability(input.to_string().as_bytes()).unwrap();
+        assert_eq!(output.get("runtime_harness"), Some(&harness));
+    }
+}
+
+#[test]
 fn cli_admission_uses_a_bounded_seconds_or_milliseconds_hint() {
     for (payload, budget) in [
         (json!({}), 9.75),
@@ -38,6 +103,22 @@ fn cli_admission_uses_a_bounded_seconds_or_milliseconds_hint() {
         let output = cli_admission(payload.to_string().as_bytes()).unwrap();
         assert_eq!(output["budget_seconds"], budget);
         assert_eq!(output["event_name"], "PreToolUse");
+    }
+}
+
+#[test]
+fn cli_admission_limits_transport_separately_from_review() {
+    let root = std::env::current_dir().unwrap();
+    for (seconds, expected) in [(0.0, 0.0), (-1.0, 0.05), (3.0, 3.0), (12.0, 10.0)] {
+        let request = json!({
+            "guard_remaining_seconds": seconds,
+            "guard_remaining_ms": 50,
+            "cwd": root,
+        });
+        let reply = cli_admission(request.to_string().as_bytes()).unwrap();
+        assert_eq!(reply["transport_seconds"], expected);
+        assert_eq!(reply["use_payload_cwd"], true);
+        assert!(reply.get("cwd").is_none());
     }
 }
 

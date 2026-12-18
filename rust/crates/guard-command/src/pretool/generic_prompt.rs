@@ -63,7 +63,12 @@ fn prompt_requests_secret(value: &str) -> bool {
     static VALUE_REQUEST: OnceLock<Regex> = OnceLock::new();
     static CLAUSE_BREAK: OnceLock<Regex> = OnceLock::new();
     let lowered = mask_credential_categories(&value.to_ascii_lowercase().replace('\\', "/"));
-    let mut locations = lowered.clone();
+    // A named, non-credential environment variable (`os.environ['PAGER']`)
+    // is no secret; `os.environ` alone, a dump and a credential name still
+    // count. Names are judged whole, before credential words are cut out, so
+    // `PGPASSWORD` is never mistaken for an ordinary `PG`.
+    let mut locations =
+        crate::environment_secret_dump::without_named_environment_uses(&lowered).into_owned();
     for word in CREDENTIAL_WORDS {
         locations = locations.replace(word, " ");
     }
@@ -373,6 +378,17 @@ pub(super) fn subprocess_prompt_intent(values: &[String]) -> bool {
         Regex::new(r"(?i)\b(?:bash\s+-c\b|sh\s+-c\b|zsh\s+-c\b|powershell\b|cmd\s+/c\b|subprocess\b|exec\s*\(|spawn\s*\()")
             .expect("bounded subprocess prompt intent")
     });
+    values.iter().any(|value| pattern.is_match(value))
+}
+
+/// Whether a prompt names `curl` or `wget`. `benign_prompt_text` never calls
+/// such a prompt benign, and no intent detector need fire, so the prompt is
+/// classed as a subprocess request: it is sent with a notice and each
+/// transfer it leads to is judged at its own tool call.
+pub(super) fn transfer_tool_prompt(values: &[String]) -> bool {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern = PATTERN
+        .get_or_init(|| Regex::new(r"(?i)\b(?:curl|wget)\b").expect("bounded transfer tool word"));
     values.iter().any(|value| pattern.is_match(value))
 }
 
